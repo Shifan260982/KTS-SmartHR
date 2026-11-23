@@ -1,34 +1,25 @@
-import { AlertTriangle, CheckCircle2, CircleDashed, CircleX, FileText, ListChecks, Mail, ThumbsUp } from 'lucide-react'
+import { CheckCircle2, CircleDashed, CircleX } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useApplication, type Evidence, type Job, type Verdict } from '../api/client'
 import { BAND_LABEL, bandNote, bandOf, displayName, VERDICT_LABEL } from '../lib/bands'
 import { Outreach } from './Outreach'
-import { ScoreRing } from './ScoreRing'
+import { Spread } from './Spread'
 
 const clean = (quote: string | null | undefined) => quote?.replace(/\s+/g, ' ').trim().replace(/^[-–•*]\s+/, '')
 // Older scores stored the requirement itself as the reason; repeating it says nothing.
 const bare = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const reasonFor = (e: Evidence) => (e.reason && bare(e.reason) !== bare(e.requirement) ? e.reason : null)
-const pct =(n: number | null | undefined) => (n == null ? '–' : `${Math.round(n * 100)}%`)
+const pct = (n: number | null | undefined) => (n == null ? '–' : `${Math.round(n * 100)}%`)
 
 const VERDICT_ICON: Record<Verdict, ReactNode> = {
-  met: <CheckCircle2 size={14} aria-hidden="true" />,
-  partial: <CircleDashed size={14} aria-hidden="true" />,
-  not_found: <CircleX size={14} aria-hidden="true" />,
+  met: <CheckCircle2 size={15} aria-hidden="true" />,
+  partial: <CircleDashed size={15} aria-hidden="true" />,
+  not_found: <CircleX size={15} aria-hidden="true" />,
 }
 
-function VerdictPill({ verdict }: { verdict: Verdict }) {
-  return <span className={`pill verdict-${verdict}`}>{VERDICT_ICON[verdict]}{VERDICT_LABEL[verdict]}</span>
-}
-
-function Section({ icon, title, count, open, children }: { icon: ReactNode; title: string; count: number; open?: boolean; children: ReactNode }) {
-  return (
-    <details className="fold" open={open}>
-      <summary>{icon}<span>{title}</span><em>{count}</em></summary>
-      <div className="fold-body">{children}</div>
-    </details>
-  )
-}
+const VerdictTag = ({ verdict }: { verdict: Verdict }) => (
+  <span className={`verdict verdict-${verdict}`}>{VERDICT_ICON[verdict]}{VERDICT_LABEL[verdict]}</span>
+)
 
 /** Why a candidate scored as they did: each requirement's verdict, the reason, and the exact resume line behind it. */
 export function Reasons({ applicationId, job }: { applicationId: number; job: Job }) {
@@ -60,45 +51,49 @@ export function Reasons({ applicationId, job }: { applicationId: number; job: Jo
       <section className="report-head">
         <div className="report-id">
           <h3>{app.candidate_name ?? displayName(app.filename)}</h3>
-          <ul className="report-meta">
-            {app.candidate_email && <li><Mail size={14} aria-hidden="true" />{app.candidate_email}</li>}
-            <li><FileText size={14} aria-hidden="true" />{app.filename}</li>
-            <li><ListChecks size={14} aria-hidden="true" />Checklist v{app.rubric_version}</li>
-          </ul>
-          <p className="report-band"><span className={`pill band-${band}`}>{BAND_LABEL[band]}</span> {bandNote(band, job.settings)}</p>
+          <p className="report-meta">
+            {[app.candidate_email, app.filename, `checklist v${app.rubric_version}`].filter(Boolean).join(' · ')}
+          </p>
+          <p className="report-band"><span className="band"><i className={`swatch tone-${band}`} aria-hidden="true" />{BAND_LABEL[band]}.</span> {bandNote(band, job.settings)}</p>
         </div>
-        <div className="report-score">
-          <ScoreRing score={app.fit_score} band={band} size={128} />
+        <p className="report-score">
+          <b>{app.fit_score == null ? '–' : Math.round(app.fit_score)}</b><span>/100</span>
           <small>Fit score</small>
-        </div>
+        </p>
       </section>
 
-      <section className="stats stats-tight" aria-label="Requirement summary">
-        <div className="stat stat-info"><span><ListChecks size={15} aria-hidden="true" /> Requirements</span><b>{evidence.length}</b><small>Must-haves met {mustMet}/{mustIds.size}</small></div>
-        <div className="stat stat-ok"><span><CheckCircle2 size={15} aria-hidden="true" /> Met</span><b>{met.length}</b><small>Coverage {pct(app.coverage)}</small></div>
-        <div className="stat stat-warn"><span><CircleDashed size={15} aria-hidden="true" /> Partial</span><b>{partial.length}</b><small>Related, weaker than asked</small></div>
-        <div className="stat stat-bad"><span><CircleX size={15} aria-hidden="true" /> Not found</span><b>{missing.length}</b><small>No line shows it</small></div>
-      </section>
+      <div className="report-summary">
+        <Spread label="Requirements by verdict" shares={[
+          { key: 'met', label: 'met', count: met.length },
+          { key: 'partial', label: 'partial', count: partial.length },
+          { key: 'not_found', label: 'not found', count: missing.length },
+        ]} />
+        <dl className="facts">
+          <div><dt>Must-haves met</dt><dd>{mustMet} of {mustIds.size}</dd></div>
+          <div><dt>Coverage</dt><dd>{pct(app.coverage)}</dd></div>
+          <div><dt>Semantic match</dt><dd>{pct(app.semantic)}</dd></div>
+        </dl>
+      </div>
 
       <div className="table-wrap">
         <table className="req-table">
           <caption className="visually-hidden">Each requirement, its verdict and the evidence from the resume</caption>
-          <thead><tr><th scope="col">Requirement</th><th scope="col">Status</th><th scope="col">Evidence and comment</th></tr></thead>
+          <thead><tr><th scope="col">Requirement</th><th scope="col">Verdict</th><th scope="col">Evidence from the resume</th></tr></thead>
           <tbody>
             {evidence.map((e) => (
-              <tr key={e.requirement_id} className={`row-${e.verdict}`}>
+              <tr key={e.requirement_id}>
                 <td>
                   <strong>{e.requirement}</strong>
-                  <small className={isMust(e) ? 'must' : undefined}>{isMust(e) ? 'Must-have' : 'Nice-to-have'} · weight {e.weight}</small>
+                  <small className={isMust(e) ? 'must' : undefined}>{isMust(e) ? 'Must-have' : 'Nice-to-have'}, weight {e.weight}</small>
                 </td>
-                <td><VerdictPill verdict={e.verdict} /></td>
+                <td><VerdictTag verdict={e.verdict} /></td>
                 <td>
                   {e.parts.length > 1 ? e.parts.map((p) => (
                     <div key={p.text} className="req-part">
                       <span className="req-part-label">{VERDICT_ICON[p.verdict]}{p.text}</span>
-                      {p.quote ? <blockquote>{clean(p.quote)}</blockquote> : <p className="muted">No line in the resume shows this.</p>}
+                      {p.quote ? <q>{clean(p.quote)}</q> : <p className="muted">No line in the resume shows this.</p>}
                     </div>
-                  )) : e.quote ? <blockquote>{clean(e.quote)}</blockquote> : <p className="muted">No line in the resume shows this.</p>}
+                  )) : e.quote ? <q>{clean(e.quote)}</q> : <p className="muted">No line in the resume shows this.</p>}
                   {reasonFor(e) && <p className="req-reason">{reasonFor(e)}</p>}
                 </td>
               </tr>
@@ -107,41 +102,45 @@ export function Reasons({ applicationId, job }: { applicationId: number; job: Jo
         </table>
       </div>
 
-      <Section icon={<ThumbsUp size={17} aria-hidden="true" />} title="Top strengths" count={met.length}>
-        {met.length ? (
-          <ul className="fold-list">
-            {[...met].sort((a, b) => Number(isMust(b)) - Number(isMust(a)) || b.weight - a.weight).map((e) => (
-              <li key={e.requirement_id}>
-                <strong>{e.requirement}</strong>{isMust(e) && <span className="pill band-strong_fit">Must-have</span>}
-                {reasonFor(e) && <p className="req-reason">{reasonFor(e)}</p>}
-              </li>
-            ))}
-          </ul>
-        ) : <p className="muted">No requirement is fully met.</p>}
-      </Section>
+      <div className="report-lists">
+        <details className="fold" open={gaps.some(isMust)}>
+          <summary>Gaps to probe in interview <span>{gaps.length}</span></summary>
+          {gaps.length ? (
+            <ul>
+              {gaps.map((e) => (
+                <li key={e.requirement_id}>
+                  <strong>{e.requirement}</strong>{' '}
+                  <VerdictTag verdict={e.verdict} />{isMust(e) && <span className="must"> · must-have</span>}
+                  {reasonFor(e) && <p className="req-reason">{reasonFor(e)}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="muted">None. Every requirement is met.</p>}
+        </details>
+        <details className="fold">
+          <summary>Strengths <span>{met.length}</span></summary>
+          {met.length ? (
+            <ul>
+              {[...met].sort((a, b) => Number(isMust(b)) - Number(isMust(a)) || b.weight - a.weight).map((e) => (
+                <li key={e.requirement_id}>
+                  <strong>{e.requirement}</strong>{isMust(e) && <span className="must"> · must-have</span>}
+                  {reasonFor(e) && <p className="req-reason">{reasonFor(e)}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="muted">No requirement is fully met.</p>}
+        </details>
+        {app.form.length > 0 && (
+          <details className="fold">
+            <summary>Application form <span>{app.form.length}</span></summary>
+            <dl className="form-details">
+              {app.form.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
+            </dl>
+          </details>
+        )}
+      </div>
 
-      <Section icon={<AlertTriangle size={17} aria-hidden="true" />} title="Gaps to probe in interview" count={gaps.length} open={gaps.some(isMust)}>
-        {gaps.length ? (
-          <ul className="fold-list">
-            {gaps.map((e) => (
-              <li key={e.requirement_id}>
-                <strong>{e.requirement}</strong> <VerdictPill verdict={e.verdict} />{isMust(e) && <span className="pill band-must_have_missing">Must-have</span>}
-                {reasonFor(e) && <p className="req-reason">{reasonFor(e)}</p>}
-              </li>
-            ))}
-          </ul>
-        ) : <p className="muted">No gaps: every requirement is met.</p>}
-      </Section>
-
-      {app.form.length > 0 && (
-        <Section icon={<FileText size={17} aria-hidden="true" />} title="Application form" count={app.form.length}>
-          <dl className="form-details">
-            {app.form.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
-          </dl>
-        </Section>
-      )}
-
-      <p className="reasons-foot">Fit = coverage {pct(app.coverage)} and semantic match {pct(app.semantic)}, weighted by the job's settings.{judge && ` Judged by ${judge}.`}</p>
+      {judge && <p className="reasons-foot">Verdicts by search and {judge}. Fit weighs coverage and semantic match by this job's settings.</p>}
       <Outreach app={app} job={job} />
     </div>
   )
