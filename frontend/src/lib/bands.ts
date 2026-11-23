@@ -10,6 +10,17 @@ export const BAND_LABEL: Record<Band, string> = {
   attention: 'Needs attention',
 }
 
+/** Why a candidate sits in a band, using this job's own thresholds. */
+export function bandNote(band: Band, { strong_fit, floor }: { strong_fit: number; floor: number }): string {
+  return {
+    strong_fit: `Every must-have is met and the fit score is ${strong_fit} or more.`,
+    possible_fit: `Every must-have is met, with a fit score from ${floor} to below ${strong_fit}.`,
+    low_match: `Every must-have is met, but the fit score is below ${floor}.`,
+    must_have_missing: 'At least one must-have is not fully shown in the resume.',
+    attention: 'The resume could not be read, so it has no score.',
+  }[band]
+}
+
 export const VERDICT_LABEL: Record<Verdict, string> = { met: 'Met', partial: 'Partial', not_found: 'Not found' }
 
 export function bandOf(app: ApplicationSummary): Band {

@@ -96,8 +96,11 @@ def review(evidence: list[dict], lines: list[dict]) -> tuple[list[dict], str | N
     reviewed = []
     try:
         for e in evidence:
-            texts = [p["text"] for p in e.get("parts") or []] or [e["requirement"]]
-            parts = [_judge_part(t, lines, resume) for t in texts]
+            searched = e.get("parts") or [{"text": e["requirement"]}]
+            # Speed: search "met" is conservative (its known errors are misses, not false matches), so only the
+            # parts search could not prove go to the LLM. Each skipped part saves ~10 s on CPU.
+            parts = [{**p, "reason": "Matched by search."} if p.get("verdict") == "met" and p.get("quote")
+                     else _judge_part(p["text"], lines, resume) for p in searched]
             quoted = next((p for p in parts if p["quote"]), None)
             reviewed.append({**e, "verdict": matching.requirement_verdict([p["verdict"] for p in parts]),
                              "reason": " ".join(p["reason"] for p in parts) or None,

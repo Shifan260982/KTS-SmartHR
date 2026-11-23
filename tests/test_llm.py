@@ -49,6 +49,18 @@ def test_compound_requirements_are_judged_part_by_part(monkeypatch):
     assert half_done["verdict"] == "partial"  # one part found, one not: never met
 
 
+def test_parts_search_already_proved_skip_the_llm(monkeypatch):
+    asked = []
+    monkeypatch.setattr(llm, "_ask", lambda requirement, resume: asked.append(requirement) or
+                        {"verdict": "met", "line": 4, "reason": "Pandas listed."})
+    evidence = _evidence("A2", "Python programming", "NumPy, Pandas or TensorFlow")
+    evidence["parts"][0].update(verdict="met", score=1.0, quote=PYTHON["text"], start=120, end=142)
+    (python,), _ = llm.review([evidence], RESUME)
+
+    assert asked == ["NumPy, Pandas or TensorFlow"]  # only the unproved part cost an LLM call
+    assert python["verdict"] == "met" and python["quote"] == PYTHON["text"]
+
+
 def test_review_keeps_search_verdicts_when_ollama_is_down_or_resume_is_empty(monkeypatch):
     def down(requirement, resume):
         raise llm.urllib.error.URLError("connection refused")
