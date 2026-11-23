@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useApplication, type Evidence, type Job, type Verdict } from '../api/client'
 import { BAND_LABEL, bandNote, bandOf, displayName, VERDICT_LABEL } from '../lib/bands'
 import { Outreach } from './Outreach'
-import { Spread } from './Spread'
+import { ScoreScale, WeightBar } from './Visuals'
 
 const clean = (quote: string | null | undefined) => quote?.replace(/\s+/g, ' ').trim().replace(/^[-–•*]\s+/, '')
 // Older scores stored the requirement itself as the reason; repeating it says nothing.
@@ -56,19 +56,19 @@ export function Reasons({ applicationId, job }: { applicationId: number; job: Jo
           </p>
           <p className="report-band"><span className="band"><i className={`swatch tone-${band}`} aria-hidden="true" />{BAND_LABEL[band]}.</span> {bandNote(band, job.settings)}</p>
         </div>
-        <p className="report-score">
-          <b>{app.fit_score == null ? '–' : Math.round(app.fit_score)}</b><span>/100</span>
-          <small>Fit score</small>
-        </p>
+        <div className="report-score">
+          <p><b>{app.fit_score == null ? '–' : Math.round(app.fit_score)}</b><span>/100</span></p>
+          {app.fit_score != null && <ScoreScale score={app.fit_score} band={band} floor={job.settings.floor} strong_fit={job.settings.strong_fit} />}
+          <small>Fit score against this job's bands</small>
+        </div>
       </section>
 
       <div className="report-summary">
-        <Spread label="Requirements by verdict" shares={[
-          { key: 'met', label: 'met', count: met.length },
-          { key: 'partial', label: 'partial', count: partial.length },
-          { key: 'not_found', label: 'not found', count: missing.length },
-        ]} />
+        <WeightBar evidence={evidence} mustIds={mustIds} />
         <dl className="facts">
+          <div><dt>Met</dt><dd>{met.length}</dd></div>
+          <div><dt>Partial</dt><dd>{partial.length}</dd></div>
+          <div><dt>Not found</dt><dd>{missing.length}</dd></div>
           <div><dt>Must-haves met</dt><dd>{mustMet} of {mustIds.size}</dd></div>
           <div><dt>Coverage</dt><dd>{pct(app.coverage)}</dd></div>
           <div><dt>Semantic match</dt><dd>{pct(app.semantic)}</dd></div>
@@ -83,7 +83,7 @@ export function Reasons({ applicationId, job }: { applicationId: number; job: Jo
             {evidence.map((e) => (
               <tr key={e.requirement_id}>
                 <td>
-                  <strong>{e.requirement}</strong>
+                  <strong><span className={`req-tag${isMust(e) ? ' must' : ''}`}>{e.requirement_id}</span>{e.requirement}</strong>
                   <small className={isMust(e) ? 'must' : undefined}>{isMust(e) ? 'Must-have' : 'Nice-to-have'}, weight {e.weight}</small>
                 </td>
                 <td><VerdictTag verdict={e.verdict} /></td>

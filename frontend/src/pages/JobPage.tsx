@@ -3,7 +3,8 @@ import { AlertTriangle, ChevronDown, ListChecks, Trash2, Upload } from 'lucide-r
 import { useApplications, useDeleteApplications, useJob } from '../api/client'
 import { BAND_LABEL, bandOf, displayName, type Band } from '../lib/bands'
 import { Reasons } from '../components/Reasons'
-import { ScoreBar, Spread } from '../components/Spread'
+import { ScoreBar } from '../components/Spread'
+import { Marks, MarksHead, ScorePlot } from '../components/Visuals'
 import { UploadPanel } from '../components/UploadPanel'
 
 const BAND_ORDER: Band[] = ['strong_fit', 'possible_fit', 'low_match', 'must_have_missing', 'attention']
@@ -78,9 +79,19 @@ export function JobPage() {
         <section className="sheet">
           <div className="list-head">
             <h2>{apps.length} {apps.length === 1 ? 'candidate' : 'candidates'}, best first</h2>
-            <Spread label="Candidates by band" shares={BAND_ORDER.map((b) => ({
-              key: b, label: BAND_LABEL[b].toLowerCase(), count: apps.filter((a) => bandOf(a) === b).length,
-            }))} />
+            <ScorePlot floor={job.settings.floor} strong_fit={job.settings.strong_fit}
+              points={apps.flatMap((a, i) => a.fit_score == null ? [] : [{
+                id: a.id, rank: i + 1, name: a.candidate_name ?? displayName(a.filename), score: a.fit_score, band: bandOf(a),
+              }])} />
+            <p className="spread-legend">
+              {BAND_ORDER.map((b) => {
+                const n = apps.filter((a) => bandOf(a) === b).length
+                return <span key={b} data-zero={n === 0}><i className={`swatch tone-${b}`} aria-hidden="true" /><b>{n}</b> {BAND_LABEL[b].toLowerCase()}</span>
+              })}
+            </p>
+          </div>
+          <div className="candidate-row candidate-cols" aria-hidden="true">
+            <span /><span>Candidate</span><MarksHead rubric={job.rubric} /><span>Band</span><span>Fit</span><span />
           </div>
           <ol className="candidates">
             {apps.map((app, i) => {
@@ -95,6 +106,7 @@ export function JobPage() {
                       <span className="candidate-name">{app.candidate_name ?? displayName(app.filename)}</span>
                       {app.candidate_name && <small title={app.filename}>{app.filename}</small>}
                     </span>
+                    <Marks rubric={job.rubric} marks={app.marks} />
                     <span className="band"><i className={`swatch tone-${band}`} aria-hidden="true" />{BAND_LABEL[band]}</span>
                     <ScoreBar score={app.fit_score} tone={band} />
                     <ChevronDown size={18} className="candidate-chevron" aria-hidden="true" />

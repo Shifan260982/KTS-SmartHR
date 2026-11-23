@@ -293,7 +293,9 @@ def list_applications(job_id: int, band: str | None = None, limit: int = Query(5
     _get_job(d, job_id)
     query = {"job_id": job_id, **({"band": band} if band else {})}
     # MongoDB orders null below numbers, so unscored resumes fall to the bottom of a descending sort.
-    cursor = (d.applications.find(query, {"evidence": 0})
+    # keep each requirement's verdict (the list's marks); drop the heavy evidence fields
+    light = {f"evidence.{f}": 0 for f in ("candidates", "parts", "quote", "reason", "requirement")}
+    cursor = (d.applications.find(query, light)
               .sort([("fit_score", -1), ("coverage", -1), ("created_at", 1), ("_id", 1)]).skip(offset).limit(limit))
     return [_application_out(a) for a in cursor]
 
