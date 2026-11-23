@@ -1,3 +1,5 @@
+import json
+
 from app import llm
 
 RAG = {"text": "Built a RAG chatbot with LangChain and FAISS.", "section": "Projects", "start": 10, "end": 55}
@@ -59,6 +61,48 @@ def test_parts_search_already_proved_skip_the_llm(monkeypatch):
 
     assert asked == ["NumPy, Pandas or TensorFlow"]  # only the unproved part cost an LLM call
     assert python["verdict"] == "met" and python["quote"] == PYTHON["text"]
+
+
+def test_hosted_api_reads_the_schema_answer_and_parallel_calls_keep_order(monkeypatch):
+    sent = []
+
+    class Reply:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self): return self.body
+
+    def urlopen(request, timeout):
+        body = json.loads(request.data)
+        sent.append((request.full_url, request.headers["Authorization"], body["model"]))
+        part = body["messages"][1]["content"].rsplit("Requirement: ", 1)[1]
+        line = {"AI skills": 1, "Python programming": 3, "NumPy, Pandas or TensorFlow": 4}[part]
+        content = "```json\n" + json.dumps({"reason": f"{part} shown.", "verdict": "met", "line": line}) + "\n```"
+        return Reply(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+    monkeypatch.setattr(llm, "PROVIDER", "api")
+    monkeypatch.setattr(llm, "PARALLEL_CALLS", 8)
+    monkeypatch.setattr(llm, "API_URL", "https://llm.example.test/v1")
+    monkeypatch.setattr(llm, "API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    (ai, python), judge = llm.review([_evidence("A1", "AI skills"),
+                                      _evidence("A2", "Python programming", "NumPy, Pandas or TensorFlow")], RESUME)
+
+    assert judge == llm.LLM_MODEL and len(sent) == 3
+    assert {s[:2] for s in sent} == {("https://llm.example.test/v1/chat/completions", "Bearer test-key")}
+    assert ai["quote"] == RAG["text"]
+    assert [p["quote"] for p in python["parts"]] == [PYTHON["text"], PANDAS["text"]]  # answers matched to their parts
+
+
+def test_hosted_api_billing_error_keeps_search_verdicts(monkeypatch):
+    def refuse(request, timeout):
+        raise llm.urllib.error.HTTPError(request.full_url, 402, "Payment Required", {}, None)
+    monkeypatch.setattr(llm, "PROVIDER", "api")
+    monkeypatch.setattr(llm, "API_URL", "https://llm.example.test/v1")
+    monkeypatch.setattr(llm, "API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", refuse)
+    evidence = [_evidence("A1", "AI skills")]
+    assert llm.review(evidence, RESUME) == (evidence, None)
 
 
 def test_review_keeps_search_verdicts_when_ollama_is_down_or_resume_is_empty(monkeypatch):

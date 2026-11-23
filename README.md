@@ -23,7 +23,8 @@ Use the LLM settings below to change the model (a larger one such as `qwen3:8b` 
 | Variable | Default |
 |---|---|
 | `SMARTHR_OLLAMA_URL` | `http://localhost:11434` |
-| `SMARTHR_LLM_MODEL` | `qwen3:4b` |
+| `SMARTHR_LLM_PROVIDER` | `ollama` (local). `api` uses the OpenAI-compatible endpoint in `API_URL` / `API_KEY`; the whole resume text is sent to that provider. |
+| `SMARTHR_LLM_MODEL` | `qwen3:4b` (`claude-opus-5.5` when the provider is `api`) |
 
 **Re-chunking on start:** if `CHUNKER_VERSION` or the embedding model changes, the API re-chunks every stored resume from its saved text on the next start, then rescores approved jobs. This start takes longer.
 

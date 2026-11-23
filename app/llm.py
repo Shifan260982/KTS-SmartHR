@@ -11,15 +11,27 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+from dotenv import load_dotenv
 
 from app import matching
 
+load_dotenv()
 log = logging.getLogger("smarthr")
 
+# "ollama" (local, default) or "api": an OpenAI-compatible hosted endpoint at API_URL with API_KEY (from .env).
+# Hosted calls take seconds and run in parallel; note the whole resume text is sent to that provider.
+PROVIDER = os.getenv("SMARTHR_LLM_PROVIDER", "ollama").lower()
+API_URL = os.getenv("API_URL", "").rstrip("/")
+API_KEY = os.getenv("API_KEY", "")
 OLLAMA_URL = os.getenv("SMARTHR_OLLAMA_URL", "http://localhost:11434")
-LLM_MODEL = os.getenv("SMARTHR_LLM_MODEL", "qwen3:4b")
+LLM_MODEL = os.getenv("SMARTHR_LLM_MODEL", "claude-opus-5.5" if PROVIDER == "api" else "qwen3:4b")
+# Ollama serves one request at a time, so parallel calls would only queue there.
+PARALLEL_CALLS = 8 if PROVIDER == "api" else 1
 TIMEOUT_SECONDS = 300  # one requirement takes 10-30 s on CPU, but the first call also loads the model (seen above 120 s)
 NUM_CTX = 8192  # a long resume is ~3k tokens; Ollama's default context would silently cut it
+API_TIMEOUT_SECONDS = 60
 KEEP_ALIVE = "30m"  # keep the model loaded between uploads so each one does not pay the load again
 
 SYSTEM = """You check whether a candidate's resume proves one job requirement. Judge by MEANING, not exact words.
@@ -55,6 +67,32 @@ def number_lines(lines: list[dict]) -> str:
 
 
 def _ask(requirement: str, resume: str) -> dict:
+    answer = _ask_api(requirement, resume) if PROVIDER == "api" else _ask_ollama(requirement, resume)
+    if answer.get("verdict") not in VERDICTS:
+        raise ValueError(f"Unexpected verdict {answer.get('verdict')!r}")
+    return answer
+
+
+def _ask_api(requirement: str, resume: str) -> dict:
+    if not API_URL or not API_KEY:
+        raise ValueError("SMARTHR_LLM_PROVIDER=api needs API_URL and API_KEY in .env")
+    body = {
+        "model": LLM_MODEL, "temperature": 0, "max_tokens": 300,
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "verdict", "strict": True, "schema": {**SCHEMA, "additionalProperties": False}}},
+        # same prompt as Ollama: resume first, so a provider that caches prompt prefixes can reuse it
+        "messages": [{"role": "system", "content": SYSTEM},
+                     {"role": "user", "content": f"Resume lines:\n{resume}\n\nRequirement: {requirement}"}],
+    }
+    request = urllib.request.Request(f"{API_URL}/chat/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
+    with urllib.request.urlopen(request, timeout=API_TIMEOUT_SECONDS) as response:
+        content = json.loads(response.read())["choices"][0]["message"]["content"]
+    # some models wrap JSON in a code fence even when asked for a schema
+    return json.loads(content.strip().removeprefix("```json").removeprefix("```").removesuffix("```"))
+
+
+def _ask_ollama(requirement: str, resume: str) -> dict:
     body = {
         # num_predict caps a runaway answer, which would otherwise hold Ollama's one-at-a-time queue for minutes
         "model": LLM_MODEL, "stream": False, "think": False, "format": SCHEMA,
@@ -66,10 +104,7 @@ def _ask(requirement: str, resume: str) -> dict:
     }
     request = urllib.request.Request(f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        answer = json.loads(json.loads(response.read())["message"]["content"])
-    if answer.get("verdict") not in VERDICTS:
-        raise ValueError(f"Unexpected verdict {answer.get('verdict')!r}")
-    return answer
+        return json.loads(json.loads(response.read())["message"]["content"])
 
 
 def _judge_part(part: str, lines: list[dict], resume: str) -> dict:
@@ -84,7 +119,7 @@ def _judge_part(part: str, lines: list[dict], resume: str) -> dict:
 
 
 def review(evidence: list[dict], lines: list[dict]) -> tuple[list[dict], str | None]:
-    """Replace search verdicts with the LLM's; returns the evidence and the model used (None when Ollama failed).
+    """Replace search verdicts with the LLM's; returns the evidence and the model used (None when the LLM failed).
 
     lines: every chunk of the resume in reading order. Compound requirements are judged part by part ("Python
     programming", then "NumPy, Pandas or TensorFlow"): a 4B model answers one simple question reliably but misses a
@@ -93,14 +128,17 @@ def review(evidence: list[dict], lines: list[dict]) -> tuple[list[dict], str | N
     if not lines:
         return evidence, None
     resume = number_lines(lines)
+    searched = [e.get("parts") or [{"text": e["requirement"]}] for e in evidence]
+    # Speed: search "met" is conservative (its known errors are misses, not false matches), so only the parts
+    # search could not prove go to the LLM. Each skipped part saves a call.
+    proved = lambda p: p.get("verdict") == "met" and p.get("quote")  # noqa: E731
+    asks = [p["text"] for parts in searched for p in parts if not proved(p)]
     reviewed = []
     try:
-        for e in evidence:
-            searched = e.get("parts") or [{"text": e["requirement"]}]
-            # Speed: search "met" is conservative (its known errors are misses, not false matches), so only the
-            # parts search could not prove go to the LLM. Each skipped part saves ~10 s on CPU.
-            parts = [{**p, "reason": "Matched by search."} if p.get("verdict") == "met" and p.get("quote")
-                     else _judge_part(p["text"], lines, resume) for p in searched]
+        with ThreadPoolExecutor(PARALLEL_CALLS) as pool:
+            answers = iter(list(pool.map(lambda text: _judge_part(text, lines, resume), asks)))
+        for e, raw in zip(evidence, searched):
+            parts = [{**p, "reason": "Matched by search."} if proved(p) else next(answers) for p in raw]
             quoted = next((p for p in parts if p["quote"]), None)
             reviewed.append({**e, "verdict": matching.requirement_verdict([p["verdict"] for p in parts]),
                              "reason": " ".join(p["reason"] for p in parts) or None,
