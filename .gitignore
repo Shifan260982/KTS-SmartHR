@@ -18,3 +18,7 @@ build/
 # Microsoft 365 certificate private key (scripts/make_cert.py); never commit
 secrets/
 *.pem
+
+# Pitch decks and product write-ups: kept locally, not in the repo
+*.pptx
+docs/*.html

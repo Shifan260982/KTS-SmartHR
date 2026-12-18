@@ -145,8 +145,8 @@ def free_slots(interviewer: str, minutes: int, count: int = 3) -> list[dict]:
     return slots_from_view(schedule.get("availabilityView", ""), start, minutes, count)
 
 
-def slots_from_view(view: str, start: datetime, minutes: int, count: int) -> list[dict]:
-    """Free runs in an availabilityView ('0' = free per SLOT_STEP_MINUTES cell) inside local working hours."""
+def slots_from_view(view: str, start: datetime, minutes: int, count: int, gap_minutes: int = 0) -> list[dict]:
+    """Free runs in an availabilityView ('0' = free per SLOT_STEP_MINUTES cell) inside local working hours, gap_minutes apart."""
     need, slots, i = -(-minutes // SLOT_STEP_MINUTES), [], 0
     while i + need <= len(view) and len(slots) < count:
         begin = start + timedelta(minutes=i * SLOT_STEP_MINUTES)
@@ -156,7 +156,7 @@ def slots_from_view(view: str, start: datetime, minutes: int, count: int) -> lis
                     and WORK_START <= local_begin.time() and local_end.time() <= WORK_END)
         if in_hours and set(view[i:i + need]) == {"0"}:
             slots.append({"start": begin, "end": end})
-            i += need  # next slot starts after this one
+            i += need + -(-gap_minutes // SLOT_STEP_MINUTES)  # next slot starts after this one and the gap
         else:
             i += 1
     return slots

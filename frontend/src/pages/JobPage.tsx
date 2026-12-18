@@ -1,11 +1,12 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ChevronDown, ListChecks, Trash2, Upload } from 'lucide-react'
-import { useApplications, useDeleteApplications, useJob } from '../api/client'
+import { AlertTriangle, CalendarClock, ChevronDown, Inbox, ListChecks, Trash2, Upload } from 'lucide-react'
+import { useApplications, useCheckMailbox, useDeleteApplications, useJob, useOutreachSettings } from '../api/client'
 import { BAND_LABEL, bandOf, displayName, type Band } from '../lib/bands'
 import { Reasons } from '../components/Reasons'
 import { ScoreBar } from '../components/Spread'
 import { Marks, MarksHead, ScorePlot } from '../components/Visuals'
 import { UploadPanel } from '../components/UploadPanel'
+import { ContactPanel } from '../components/Outreach'
 
 const BAND_ORDER: Band[] = ['strong_fit', 'possible_fit', 'low_match', 'must_have_missing', 'attention']
 
@@ -15,8 +16,23 @@ export function JobPage() {
   const { data: job, isError: jobError, error } = useJob(jobId)
   const { data: apps, isLoading } = useApplications(jobId)
   const wipe = useDeleteApplications(jobId)
+  const inbox = useCheckMailbox()
+  const shortlistScore = useOutreachSettings().data?.shortlist_score ?? 65
 
   const open = params.get('c') ? Number(params.get('c')) : undefined
+  // one dropdown per candidate at a time: the details (row and chevron) or Contact candidate (Schedule round)
+  const contact = params.get('view') === 'contact'
+  const toggle = (id: number, view: 'details' | 'contact') => {
+    const next = new URLSearchParams(params)
+    const isOpen = open === id && contact === (view === 'contact')
+    next.delete('view')
+    if (isOpen) next.delete('c')
+    else {
+      next.set('c', String(id))
+      if (view === 'contact') next.set('view', 'contact')
+    }
+    setParams(next, { replace: true })
+  }
   const uploading = params.get('panel') === 'upload'
 
   const set = (key: string, value: string | undefined) => {
@@ -49,12 +65,24 @@ export function JobPage() {
               <Trash2 size={17} aria-hidden="true" /> {wipe.isPending ? 'Deleting…' : 'Delete all resumes'}
             </button>
           )}
+          <button type="button" className="btn" disabled={inbox.isPending} onClick={() => inbox.mutate()}
+            title="New emails are also read on their own every 2 minutes">
+            <Inbox size={17} aria-hidden="true" /> {inbox.isPending ? 'Checking inbox…' : 'Check inbox now'}
+          </button>
           <Link to={`/jobs/${job.id}/rubric`} className="btn"><ListChecks size={17} aria-hidden="true" /> Checklist</Link>
           <button type="button" className="btn btn-primary" onClick={() => set('panel', uploading ? undefined : 'upload')} aria-expanded={uploading}>
             <Upload size={17} aria-hidden="true" /> Upload resumes
           </button>
         </div>
       </header>
+      {inbox.data && (
+        <p className="hint" role="status">
+          Inbox checked: {inbox.data.emails} email{inbox.data.emails === 1 ? '' : 's'}, {inbox.data.applications} new resume{inbox.data.applications === 1 ? '' : 's'}
+          {inbox.data.needs_attention > 0 && `, ${inbox.data.needs_attention} without a usable job code or resume`}
+          {inbox.data.retry_later > 0 && `, ${inbox.data.retry_later} to retry`}.
+        </p>
+      )}
+      {inbox.error && <p className="error-box" role="alert">{inbox.error.message}</p>}
 
       {!job.rubric_approved && (
         <div className="notice" role="status">
@@ -95,12 +123,14 @@ export function JobPage() {
           </div>
           <ol className="candidates">
             {apps.map((app, i) => {
-              const expanded = app.id === open
+              const expanded = app.id === open && !contact
+              const contacting = app.id === open && contact
               const band = bandOf(app)
               const panelId = `reasons-${app.id}`
+              const contactId = `contact-${app.id}`
               return (
-                <li key={app.id} className="candidate" data-open={expanded}>
-                  <button type="button" className="candidate-row" aria-expanded={expanded} aria-controls={panelId} onClick={() => set('c', expanded ? undefined : String(app.id))}>
+                <li key={app.id} className="candidate" data-open={expanded || contacting}>
+                  <button type="button" className="candidate-row" aria-expanded={expanded} aria-controls={panelId} onClick={() => toggle(app.id, 'details')}>
                     <span className="candidate-rank">{i + 1}</span>
                     <span className="candidate-id">
                       <span className="candidate-name">{app.candidate_name ?? displayName(app.filename)}</span>
@@ -111,7 +141,17 @@ export function JobPage() {
                     <ScoreBar score={app.fit_score} tone={band} />
                     <ChevronDown size={18} className="candidate-chevron" aria-hidden="true" />
                   </button>
+                  <span className="candidate-action">
+                    {(app.fit_score ?? 0) >= shortlistScore && (
+                      // Opens Contact candidate with the first-round times already loaded from HR's calendar.
+                      <button type="button" className="btn btn-quiet" aria-expanded={contacting} aria-controls={contactId}
+                        onClick={() => toggle(app.id, 'contact')}>
+                        <CalendarClock size={15} aria-hidden="true" /> Schedule round
+                      </button>
+                    )}
+                  </span>
                   {expanded && <div id={panelId}><Reasons applicationId={app.id} job={job} /></div>}
+                  {contacting && <div id={contactId}><ContactPanel applicationId={app.id} job={job} /></div>}
                 </li>
               )
             })}

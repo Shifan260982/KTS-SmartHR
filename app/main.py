@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pymongo.database import Database
 from pymongo.errors import DuplicateKeyError
 
-from app import db, graph, jd, llm, matching, reader
+from app import db, gcal, gmail, graph, jd, llm, matching, reader
 from app.schemas import (EMAIL_PATTERN, ApplicationOut, ApplicationSummary, DocumentText, EmailIn, InterviewIn, JobCreate,
                          JobDraft, JobOut, JobSettings, MailboxCheck, MailboxStatus, OutreachSettings, RubricUpdate, Slot)
 
@@ -29,9 +29,9 @@ async def lifespan(_: FastAPI):
     db.init(matching.dimensions())
     _rebuild_stale_chunks(db.database())
     stop = threading.Event()
-    if graph.configured() and INGEST_MINUTES > 0:
+    if _inbox_source().configured() and INGEST_MINUTES > 0:
         threading.Thread(target=_ingest_forever, args=(stop,), name="mail-ingestor", daemon=True).start()
-        log.info("Checking %s for resumes every %s minutes", graph.MAILBOX, INGEST_MINUTES)
+        log.info("Checking %s for resumes every %s minutes", _inbox_source().MAILBOX, INGEST_MINUTES)
     yield
     stop.set()
 
@@ -348,8 +348,9 @@ def _graph_failed(error: graph.GraphError) -> HTTPException:
         return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error))
     if error.status in (401, 403):
         return HTTPException(status.HTTP_403_FORBIDDEN,
+                             f"Refused: {error}. Check the mailbox or calendar permissions." if not graph.configured() else
                              f"Microsoft 365 refused this: {error}. Check the mailbox permissions (docs/SmartHR_Email_Setup.pdf).")
-    return HTTPException(status.HTTP_502_BAD_GATEWAY, f"Outlook could not do this: {error}")
+    return HTTPException(status.HTTP_502_BAD_GATEWAY, f"{'Outlook' if graph.configured() else 'Google'} could not do this: {error}")
 
 
 def _send_once(d: Database, application_id: int, kind: str, send) -> dict:
@@ -390,14 +391,24 @@ def _send_once(d: Database, application_id: int, kind: str, send) -> dict:
 @api.get("/outreach/settings", response_model=OutreachSettings, tags=["outreach"],
          summary="The SmartHR mailbox (null when not set up) and test mode (redirect_to)")
 def outreach_settings():
-    return {"mailbox": graph.MAILBOX if graph.configured() else None, "redirect_to": graph.REDIRECT_TO}
+    mailbox = graph.MAILBOX if graph.configured() else gmail.USER if gmail.configured() else None
+    return {"mailbox": mailbox, "redirect_to": graph.REDIRECT_TO, "calendar": _calendar_name(),
+            "shortlist_score": SHORTLIST_SCORE}
+
+
+SHORTLIST_SCORE = 65  # fit score from which a candidate can be scheduled and is listed in HR's email
+
+
+def _calendar_name() -> str | None:
+    """Interviews go through Microsoft 365 when it is set up, otherwise Google Calendar (scripts/google_signin.py)."""
+    return "outlook" if graph.configured() else "google" if gcal.configured() else None
 
 
 @api.get("/calendar/free-slots", response_model=list[Slot], tags=["outreach"],
          summary="Next free slots in the interviewer's Outlook calendar (working hours, coming week)")
 def free_slots(interviewer: str = Query(pattern=EMAIL_PATTERN, max_length=254), minutes: int = Query(30, ge=15, le=240)):
     try:
-        return graph.free_slots(interviewer, minutes)
+        return gcal.free_slots() if _calendar_name() == "google" else graph.free_slots(interviewer, minutes)
     except graph.GraphError as error:
         raise _graph_failed(error) from error
 
@@ -406,6 +417,10 @@ def free_slots(interviewer: str = Query(pattern=EMAIL_PATTERN, max_length=254), 
           summary="Send the shortlisted email from the SmartHR mailbox (once per application)")
 def send_shortlisted(application_id: int, body: EmailIn, d: Database = Db):
     def send(draft_id, remember):
+        if not graph.configured() and gmail.configured():
+            # shortcut: SMTP has no draft to check, so a crash right after sending could send twice; fine for a trial
+            gmail.send(body.to, body.subject, body.body)
+            return {"to": body.to}
         if not (draft_id and graph.was_sent(draft_id)):  # a crash after sending must not send again
             draft_id = graph.create_draft(body.to, body.subject, body.body)
             remember(draft_id)
@@ -421,7 +436,8 @@ def schedule_interview(application_id: int, body: InterviewIn, d: Database = Db)
         if not transaction_id:
             transaction_id = f"smarthr-{application_id}-{uuid.uuid4()}"
             remember(transaction_id)
-        meeting = graph.create_interview(body.to, body.interviewer, body.subject, body.body, body.start, body.end,
+        calendar = gcal if _calendar_name() == "google" else graph
+        meeting = calendar.create_interview(body.to, body.interviewer, body.subject, body.body, body.start, body.end,
                                          transaction_id)
         # ISO strings keep the offset; pymongo would hand datetimes back naive and the portal would read them as local
         return {"to": body.to, "interviewer": body.interviewer, "start": body.start.isoformat(),
@@ -434,22 +450,31 @@ PROCESSED_FOLDER, ATTENTION_FOLDER = "SmartHR Processed", "SmartHR Needs attenti
 INGEST_MINUTES = float(os.getenv("SMARTHR_INGEST_MINUTES", "2"))
 
 
+def _inbox_source():
+    """Where resumes are read from: the Microsoft 365 mailbox when it is set up, otherwise Gmail (IMAP)."""
+    return graph if graph.configured() or not gmail.configured() else gmail
+
+
 def _poll_mailbox(d: Database) -> dict:
     """Design steps 1-2: turn each inbox email's resume attachments into applications, then move the email out of the
     inbox (Processed, or Needs attention when nothing could be used) so it is never read twice."""
     counts = {"emails": 0, "applications": 0, "needs_attention": 0, "retry_later": 0}
-    for message in graph.inbox():
+    shortlisted = []
+    source = _inbox_source()
+    for message in source.inbox():
         counts["emails"] += 1
         code = JOB_CODE.search(message.get("subject") or "")
         job = d.jobs.find_one({"code": code.group(1)}) if code else None
-        details = graph.applicant(message)
+        details = source.applicant(message)
         ready = job is not None and job["rubric_approved"] and message.get("hasAttachments")
-        files = graph.resume_attachments(message["id"]) if ready else []
+        files = source.resume_attachments(message["id"]) if ready else []
         used, retry = False, False
         for name, data in files:
             try:
-                _, created = _apply(d, job["_id"], name, data, details)
+                application, created = _apply(d, job["_id"], name, data, details)
                 used = True
+                if created and (application.get("fit_score") or 0) >= SHORTLIST_SCORE:
+                    shortlisted.append((job, application))
                 counts["applications"] += created
             except HTTPException as error:
                 retry |= error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
@@ -461,8 +486,37 @@ def _poll_mailbox(d: Database) -> dict:
             counts["needs_attention"] += 1
             log.info("Email %r needs attention (job code %s, %d resume files)", message.get("subject"),
                      code.group(1) if code else "missing", len(files))
-        graph.move(message["id"], PROCESSED_FOLDER if used else ATTENTION_FOLDER)
+        source.move(message["id"], PROCESSED_FOLDER if used else ATTENTION_FOLDER)
+    if shortlisted:
+        _tell_hr(d, shortlisted)
     return counts
+
+
+HR_EMAIL = os.getenv("SMARTHR_HR_EMAIL", "").strip() or None
+
+
+def waiting_for_scheduling(d: Database) -> int:
+    """Candidates at SHORTLIST_SCORE or more with no first round booked (a test-mode booking contacted nobody)."""
+    return d.applications.count_documents({
+        "fit_score": {"$gte": SHORTLIST_SCORE},
+        "$or": [{"outreach.interview": {"$exists": False}}, {"outreach.interview.test": True}]})
+
+
+def _tell_hr(d: Database, shortlisted: list[tuple[dict, dict]]) -> None:
+    """One email to HR per inbox check that found new candidates at SHORTLIST_SCORE or more: how many are waiting for
+    scheduling in total, and the new ones by name. HR then opens SmartHR to schedule."""
+    if not (HR_EMAIL and gmail.configured()):
+        return
+    waiting = waiting_for_scheduling(d)
+    lines = [f"- {a.get('candidate_name') or a['filename']}: {a['fit_score']:.0f} fit, {job['title']} ({job['code']})"
+             for job, a in sorted(shortlisted, key=lambda ja: -ja[1]["fit_score"])]
+    body = (f"{waiting} candidate(s) with a fit score of {SHORTLIST_SCORE} or more are waiting for a first-round "
+            f"interview.\n\nNew since the last check ({len(lines)}):\n" + "\n".join(lines)
+            + "\n\nOpen SmartHR and click Schedule round on each one.")
+    try:
+        gmail.send(HR_EMAIL, f"SmartHR: {waiting} resume(s) waiting for scheduling", body, redirect=False)
+    except graph.GraphError:
+        log.exception("Could not email HR about %d shortlisted candidates", len(lines))
 
 
 def _ingest_forever(stop: threading.Event) -> None:
@@ -479,14 +533,16 @@ def _ingest_forever(stop: threading.Event) -> None:
 @api.get("/mailbox", response_model=MailboxStatus, tags=["mailbox"],
          summary="Whether SmartHR can sign in and reach its mailbox")
 def mailbox_status():
-    if not graph.configured():
-        return {"mailbox": None, "connected": False, "detail": "Not set up: see docs/SmartHR_Email_Setup.pdf",
+    source = _inbox_source()
+    if not source.configured():
+        return {"mailbox": None, "connected": False,
+                "detail": "Not set up: see docs/SmartHR_Email_Setup.pdf, or set SMARTHR_GMAIL_USER and SMARTHR_GMAIL_APP_PASSWORD",
                 "check_every_minutes": None}
     try:
-        return {"mailbox": graph.check(), "connected": True, "detail": None,
+        return {"mailbox": source.check(), "connected": True, "detail": None,
                 "check_every_minutes": INGEST_MINUTES or None}
     except graph.GraphError as error:
-        return {"mailbox": graph.MAILBOX, "connected": False, "detail": str(error), "check_every_minutes": None}
+        return {"mailbox": source.MAILBOX, "connected": False, "detail": str(error), "check_every_minutes": None}
 
 
 @api.post("/mailbox:check", response_model=MailboxCheck, tags=["mailbox"],

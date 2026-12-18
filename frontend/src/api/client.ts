@@ -144,6 +144,18 @@ export type InterviewIn = components['schemas']['InterviewIn']
 export const useOutreachSettings = () =>
   useQuery({ queryKey: ['outreach-settings'], queryFn: () => request<components['schemas']['OutreachSettings']>('/outreach/settings') })
 
+/** Reads the inbox now (it is also read on its own every few minutes); new resumes join their job's list. */
+export const useCheckMailbox = () => {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => request<components['schemas']['MailboxCheck']>('/mailbox:check', json('POST')),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ['jobs'] })
+      client.invalidateQueries({ queryKey: ['applications'] })
+    },
+  })
+}
+
 export const getFreeSlots = (interviewer: string, minutes: number) =>
   request<Slot[]>(`/calendar/free-slots?interviewer=${encodeURIComponent(interviewer)}&minutes=${minutes}`)
 

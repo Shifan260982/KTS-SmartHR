@@ -162,6 +162,8 @@ class Sent(BaseModel):
 class OutreachSettings(BaseModel):
     mailbox: str | None  # SmartHR's sending mailbox; null when Microsoft 365 is not set up
     redirect_to: str | None
+    calendar: Literal["outlook", "google"] | None = None  # where interviews are booked; null when neither is set up
+    shortlist_score: float = 65
 
 
 class MailboxStatus(BaseModel):

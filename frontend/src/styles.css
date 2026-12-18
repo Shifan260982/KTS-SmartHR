@@ -198,14 +198,18 @@ a { color: var(--brand); text-underline-offset: 3px; }
 .list-head h2 { font-size: 15px; font-weight: 700; }
 
 .candidates { list-style: none; margin: 0; padding: 0; }
-.candidate { border-bottom: 1px solid var(--line-soft); }
+.candidate { border-bottom: 1px solid var(--line-soft); display: grid; grid-template-columns: minmax(0, 1fr) 150px; }
+.candidate > :nth-child(n+3) { grid-column: 1 / -1; }
+.candidate-action { display: grid; align-items: center; padding-right: 16px; }
+.candidate[data-open='true'] > .candidate-action { background: var(--brand-wash); }
+.candidate-action .btn { white-space: nowrap; }
 .candidate:last-child { border-bottom: 0; }
 .candidate-row {
   all: unset; box-sizing: border-box; width: 100%; cursor: pointer;
   display: grid; grid-template-columns: 24px minmax(0, 1fr) auto 150px 116px 18px; gap: 18px; align-items: center;
   padding: 11px 20px; transition: background 120ms var(--ease);
 }
-.candidate-cols { cursor: default; padding-block: 8px; border-bottom: 1px solid var(--line-soft); font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.candidate-cols { padding-right: 170px; cursor: default; padding-block: 8px; border-bottom: 1px solid var(--line-soft); font-size: 12px; font-weight: 600; color: var(--ink-3); }
 .candidate-cols:hover { background: none; }
 .candidate-cols > span:nth-child(5) { text-align: right; }
 .candidate-row:hover { background: var(--surface-2); }
@@ -278,6 +282,7 @@ a { color: var(--brand); text-underline-offset: 3px; }
 
 /* outreach: shortlisted email and first-round interview */
 .outreach { border-top: 1px solid var(--line-soft); padding-top: 16px; display: grid; gap: 16px; max-width: 70ch; }
+.contact-panel .outreach { border-top: 0; padding-top: 0; }
 .outreach-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .outreach-head h3 { margin: 0; font-size: 15px; }
 .outreach-account { font-size: 13px; color: var(--ink-3); }

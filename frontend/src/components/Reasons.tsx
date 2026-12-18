@@ -2,7 +2,6 @@ import { CheckCircle2, CircleDashed, CircleX } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useApplication, type Evidence, type Job, type Verdict } from '../api/client'
 import { BAND_LABEL, bandNote, bandOf, displayName, VERDICT_LABEL } from '../lib/bands'
-import { Outreach } from './Outreach'
 import { ScoreScale, WeightBar } from './Visuals'
 
 const clean = (quote: string | null | undefined) => quote?.replace(/\s+/g, ' ').trim().replace(/^[-–•*]\s+/, '')
@@ -141,7 +140,6 @@ export function Reasons({ applicationId, job }: { applicationId: number; job: Jo
       </div>
 
       {judge && <p className="reasons-foot">Verdicts by search and {judge}. Fit weighs coverage and semantic match by this job's settings.</p>}
-      <Outreach app={app} job={job} />
     </div>
   )
 }

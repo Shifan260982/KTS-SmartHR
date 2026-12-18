@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CalendarClock, Check, Mail } from 'lucide-react'
-import { getFreeSlots, useOutreachSettings, useScheduleInterview, useSendShortlisted, type Application, type Job, type Slot } from '../api/client'
+import { getFreeSlots, useApplication, useOutreachSettings, useScheduleInterview, useSendShortlisted, type Application, type Job, type Slot } from '../api/client'
 import { displayName } from '../lib/bands'
 
 const when = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -28,10 +28,10 @@ function shortlistedDraft(name: string, job: Job, signer: string): Draft {
   }
 }
 
-function interviewDraft(name: string, job: Job, signer: string): Draft {
+function interviewDraft(name: string, job: Job, signer: string, meeting: string): Draft {
   return {
     subject: `First-round interview: ${job.title}`,
-    body: `Dear ${name},\n\nWe would like to invite you to a first-round interview for the ${job.title} role. The interview will be held on Microsoft Teams; the joining link is in this invitation.\n\nIf this time does not suit you, please propose a new time or reply to this email.\n\nKind regards,\n${signer}`,
+    body: `Dear ${name},\n\nWe would like to invite you to a first-round interview for the ${job.title} role. The interview will be held on ${meeting}; the joining link is in this invitation.\n\nIf this time does not suit you, please propose a new time or reply to this email.\n\nKind regards,\n${signer}`,
   }
 }
 
@@ -50,9 +50,21 @@ function DraftFields({ id, draft, onChange }: { id: string; draft: Draft; onChan
   )
 }
 
-/** Shortlisted email and first-round Teams interview, sent from SmartHR's mailbox after HR reviews each one. */
-export function Outreach({ app, job }: { app: Application; job: Job }) {
+/** The Schedule round dropdown: Contact candidate on its own, with the interview times loaded straight away. */
+export function ContactPanel({ applicationId, job }: { applicationId: number; job: Job }) {
+  const { data: app, isLoading, isError, error } = useApplication(applicationId)
+  if (isLoading) return <div className="reasons" aria-busy="true"><div className="skeleton" style={{ width: '50%' }} /></div>
+  if (isError || !app) return <div className="reasons"><p className="error-box" role="alert">{error?.message ?? 'Could not load this candidate.'}</p></div>
+  return <div className="reasons contact-panel"><Outreach app={app} job={job} schedule /></div>
+}
+
+/** Shortlisted email and first-round interview (Teams or Google Meet), sent after HR reviews each one.
+ *  schedule: opened from the list's Schedule round button, so the interview times load straight away. */
+export function Outreach({ app, job, schedule = false }: { app: Application; job: Job; schedule?: boolean }) {
   const settings = useOutreachSettings().data
+  // Google: times come from HR's own calendar (the signed-in account), and a round is 15 minutes
+  const google = settings?.calendar === 'google'
+  const meeting = google ? 'Google Meet' : 'Microsoft Teams'
   const redirectTo = settings?.redirect_to ?? null
   const [interviewer, setInterviewer] = useState(savedInterviewer)
   const [to, setTo] = useState(app.candidate_email ?? '')
@@ -65,7 +77,7 @@ export function Outreach({ app, job }: { app: Application; job: Job }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const shortlist = useSendShortlisted(app.id)
-  const schedule = useScheduleInterview(app.id)
+  const book = useScheduleInterview(app.id)
   // a test-mode send does not count as done: the real one can still go out
   const shortlisted = app.outreach.shortlisted?.test ? null : app.outreach.shortlisted
   const interview = app.outreach.interview?.test ? null : app.outreach.interview
@@ -73,6 +85,13 @@ export function Outreach({ app, job }: { app: Application; job: Job }) {
   const name = app.candidate_name ?? displayName(app.filename)
   const validTo = isEmail(to)
   const validInterviewer = isEmail(interviewer)
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (!schedule || autoStarted.current || !settings?.mailbox || app.outreach.interview && !app.outreach.interview.test) return
+    if (!google && !isEmail(interviewer)) return // Outlook needs the interviewer typed first
+    autoStarted.current = true
+    startInvite()
+  })
 
   if (!settings) return null
   if (!settings.mailbox) {
@@ -91,19 +110,25 @@ export function Outreach({ app, job }: { app: Application; job: Job }) {
     }
   }
 
-  const loadSlots = (length: number) =>
-    run(async () => {
-      saveInterviewer(interviewer)
-      const found = await getFreeSlots(interviewer, length)
+  function startInvite() {
+    setInvite(interviewDraft(name, job, SIGNER, meeting))
+    loadSlots(google ? 15 : minutes)
+  }
+
+  function loadSlots(length: number) {
+    return run(async () => {
+      if (!google) saveInterviewer(interviewer)
+      const found = await getFreeSlots(google ? settings!.mailbox! : interviewer, length)
       setSlots(found)
       setChoice(found[0]?.start ?? 'custom')
     })
+  }
 
   const chosen = (): { start: string; end: string } | null => {
     if (choice !== 'custom') return slots?.find((s) => s.start === choice) ?? null
     if (!custom) return null
     const start = new Date(custom) // datetime-local is the HR user's local time
-    return { start: start.toISOString(), end: new Date(start.getTime() + minutes * 60_000).toISOString() }
+    return { start: start.toISOString(), end: new Date(start.getTime() + (google ? 15 : minutes) * 60_000).toISOString() }
   }
   const slot = chosen()
 
@@ -154,35 +179,32 @@ export function Outreach({ app, job }: { app: Application; job: Job }) {
         <h4><CalendarClock size={16} aria-hidden="true" /> First-round interview</h4>
         {interview ? (
           <p className="outreach-done">
-            <Check size={16} aria-hidden="true" /> Teams interview on {fmt(interview.start)} with {interview.to}{interview.interviewer && ` and ${interview.interviewer}`}; invites sent.
+            <Check size={16} aria-hidden="true" /> Interview on {fmt(interview.start)} with {interview.to}{interview.interviewer && ` and ${interview.interviewer}`}; invites sent.
             {interview.join_url && <> <a href={interview.join_url} target="_blank" rel="noreferrer">Join link</a></>}
           </p>
         ) : !invite ? (
           <div className="outreach-form">
-            <div className="field outreach-to">
+            {google ? <span className="hint">15-minute round, from {settings.mailbox}'s Google Calendar, with a 30-minute break around other meetings.</span> : <div className="field outreach-to">
               <label htmlFor={`interviewer-${app.id}`}>Interviewer email</label>
               <input id={`interviewer-${app.id}`} className="input" type="email" value={interviewer} placeholder="you@kiaratech.ai"
                 onChange={(e) => setInterviewer(e.target.value)} aria-invalid={!!interviewer && !validInterviewer} />
               <span className="hint">Their free time is read from Outlook, and they are invited too.</span>
-            </div>
+            </div>}
             <div className="actions">
-              <button type="button" className="btn" disabled={busy || !validInterviewer} onClick={() => {
-                setInvite(interviewDraft(name, job, SIGNER))
-                loadSlots(minutes)
-              }}>{busy ? 'Checking the calendar…' : 'Find interview times'}</button>
+              <button type="button" className="btn" disabled={busy || (!google && !validInterviewer)} onClick={startInvite}>{busy ? 'Checking the calendar…' : 'Find interview times'}</button>
             </div>
           </div>
         ) : (
           <div className="outreach-form">
-            <div className="field">
+            {!google && <div className="field">
               <label htmlFor={`len-${app.id}`}>Length</label>
               <select id={`len-${app.id}`} className="select outreach-len" value={minutes} disabled={busy}
                 onChange={(e) => { const m = Number(e.target.value); setMinutes(m); loadSlots(m) }}>
                 {[30, 45, 60].map((m) => <option key={m} value={m}>{m} minutes</option>)}
               </select>
-            </div>
+            </div>}
             <fieldset className="outreach-slots" disabled={busy}>
-              <legend>Time {busy && slots === null ? `(checking ${interviewer}'s calendar…)` : `(free in ${interviewer}'s calendar)`}</legend>
+              <legend>Time {busy && slots === null ? `(checking ${google ? settings.mailbox : interviewer}'s calendar…)` : `(free in ${google ? settings.mailbox : interviewer}'s calendar)`}</legend>
               {slots?.length === 0 && <p className="hint">No free time in working hours in the next 7 days. Choose another time.</p>}
               {slots?.map((s) => (
                 <label key={s.start} className="outreach-slot">
@@ -200,8 +222,8 @@ export function Outreach({ app, job }: { app: Application; job: Job }) {
             <DraftFields id={`invite-${app.id}`} draft={invite} onChange={setInvite} />
             <div className="actions">
               <button type="button" className="btn btn-primary" disabled={busy || !validTo || !slot || !invite.subject.trim() || !invite.body.trim()}
-                onClick={() => slot && run(() => schedule.mutateAsync({ to, interviewer, ...invite, ...slot }))}>
-                {busy && slots !== null ? 'Booking…' : redirectTo ? `Create Teams meeting, invite ${redirectTo} (test)` : 'Create Teams meeting and invite'}
+                onClick={() => slot && run(() => book.mutateAsync({ to, interviewer: google ? settings.mailbox! : interviewer, ...invite, ...slot }))}>
+                {busy && slots !== null ? 'Booking…' : redirectTo ? `Create ${meeting} meeting, invite ${redirectTo} (test)` : `Create ${meeting} meeting and invite`}
               </button>
               <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setInvite(null); setSlots(null) }}>Cancel</button>
             </div>

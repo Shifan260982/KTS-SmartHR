@@ -697,6 +697,10 @@ export interface components {
             mailbox: string | null;
             /** Redirect To */
             redirect_to: string | null;
+            /** Calendar */
+            calendar?: ("outlook" | "google") | null;
+            /** Shortlist Score */
+            shortlist_score?: number;
         };
         /**
          * Part
